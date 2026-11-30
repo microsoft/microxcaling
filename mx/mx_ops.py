@@ -72,11 +72,16 @@ def _shared_exponents(A, method="max", axes=None, ebits=0):
     else:
         raise Exception("Unrecognized shared exponent selection method %s" % (method))
 
-    # log2(shared_exp) and truncate to integer
-    shared_exp = torch.floor(
-        torch.log2(
-            shared_exp + FP32_MIN_NORMAL * (shared_exp == 0).type(shared_exp.dtype)
-        )
+    # log2 can round up for values immediately below a power of two.
+    shared_exp = shared_exp + FP32_MIN_NORMAL * (shared_exp == 0).type(shared_exp.dtype)
+    _, exponent = torch.frexp(shared_exp)
+    exponent = torch.where(
+        shared_exp == 0, -float("Inf"), (exponent - 1).to(shared_exp.dtype)
+    )
+    shared_exp = torch.where(
+        torch.isfinite(shared_exp),
+        exponent,
+        shared_exp,
     )
 
     # Restrict to [-emax, emax] range
