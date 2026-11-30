@@ -9,10 +9,11 @@ import pytest
 import torch
 import numpy as np
 import sys
+import math
 
 from .common_lib import check_diff_quantize
 
-from mx.mx_ops import _quantize_mx
+from mx.mx_ops import _quantize_mx, _shared_exponents
 
 np.random.seed(0xd10)
 
@@ -21,6 +22,69 @@ DEVICE__CUSTOM_CUDA = [
     ("cuda", False),
     ("cuda", True),
 ]
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_shared_exponents_power_of_two_boundaries(dtype):
+    exponents = torch.arange(-125, 128)
+    powers = torch.ldexp(torch.ones(len(exponents), dtype=dtype), exponents)
+    below = torch.nextafter(powers, torch.zeros_like(powers))
+    above = torch.nextafter(powers, torch.full_like(powers, float("Inf")))
+    values = torch.stack((below, powers, above, -below), dim=-1)
+    expected = torch.stack(
+        (exponents - 1, exponents, exponents, exponents - 1), dim=-1
+    ).to(dtype)
+
+    actual = _shared_exponents(values, method="none")
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+    blocks = torch.stack((below, -below), dim=-1)
+    actual = _shared_exponents(blocks, axes=[-1])
+    torch.testing.assert_close(
+        actual, (exponents - 1).to(dtype).unsqueeze(-1), rtol=0, atol=0
+    )
+    assert _shared_exponents(blocks).item() == 126
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32, torch.float64])
+def test_shared_exponents_zero_subnormal_and_nonfinite(dtype):
+    smallest = torch.finfo(dtype).tiny * torch.finfo(dtype).eps
+    values = torch.tensor(
+        [0., -0., smallest, float("Inf"), -float("Inf"), float("NaN")], dtype=dtype
+    )
+    zero_exp = -float("Inf") if dtype == torch.float16 else -126.
+    expected = torch.tensor(
+        [zero_exp, zero_exp, math.frexp(smallest)[1] - 1,
+         float("Inf"), float("Inf"), float("NaN")], dtype=dtype
+    )
+    actual = _shared_exponents(values, method="none")
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0, equal_nan=True)
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_mx_fp8_scale_below_power_of_two(sign):
+    maximum = torch.nextafter(torch.tensor(256.), torch.tensor(0.)).item()
+    values = sign * torch.tensor([[maximum, 2**-10] + [0.] * 30])
+    actual = _quantize_mx(
+        values, 8, "fp8_e4m3", axes=-1, block_size=32, round="even"
+    )
+    expected = sign * torch.tensor([[224., 2**-10] + [0.] * 30])
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("elem_format, expected_max", [
+    ("int8", (127 / 64) * 2**127),
+    ("fp8_e4m3", 448 * 2**119),
+    ("fp8_e5m2", 57344 * 2**112),
+])
+@pytest.mark.parametrize("sign", [1, -1])
+def test_mx_finite_float32_maximum(elem_format, expected_max, sign):
+    values = sign * torch.tensor([[torch.finfo(torch.float32).max] + [0.] * 31])
+    actual = _quantize_mx(
+        values, 8, elem_format, axes=-1, block_size=32, round="even"
+    )
+    expected = sign * torch.tensor([[expected_max] + [0.] * 31])
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
 # This tests that MX preserves NaN/Inf

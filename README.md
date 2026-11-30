@@ -22,6 +22,12 @@ For simulational speed and accuracy, we provide custom CUDA extensions for
 basic MX/bfloat quantization. The custom CUDA code is faster, and in the case of
 MX more numerically accurate than pytorch GPU. See [Pytorch CUDA Bugs](#Pytorch-CUDA-Bugs).
 
+The PyTorch MX path extracts shared exponents using `torch.frexp` so values
+immediately below a power of two do not select a scale one exponent too large
+due to rounded `log2` results. This also avoids spurious scale overflow for
+finite FP32 block maxima. Existing zero-block and nonfinite-input behavior is
+preserved; this is a numerical correctness fix, not a native FP8 kernel.
+
 ## Requirements ##
 We recommend using [Nvidia-PyTorch Container](https://catalog.ngc.nvidia.com/orgs/nvidia/containers/pytorch)
 
